@@ -300,7 +300,11 @@ class _EpubViewerState extends State<EpubViewer> {
 
     // Use CSS touch-action to block horizontal panning/swiping when selection exists
     // This works at the browser level, before JavaScript event handlers
-    webViewController?.callMethod('blockGesturesWhenSelected', [block]);
+    unawaited(
+      webViewController!
+          .callMethod('blockGesturesWhenSelected', [block])
+          .catchError((_) {}),
+    );
   }
 
   void _handleSelection({
@@ -674,15 +678,19 @@ class _EpubViewerState extends State<EpubViewer> {
       }
 
       // Check if selection still exists and re-apply blocking if needed
-      webViewController
-          ?.callMethod('checkSelectionAndReapplyBlocking')
-          .then((result) {
+      final checkFuture =
+          webViewController?.callMethod('checkSelectionAndReapplyBlocking');
+      if (checkFuture != null) {
+        unawaited(
+          checkFuture.then((result) {
             // If selection no longer exists, stop monitoring
-            if (result == 'no-selection') {
+            if (mounted && result == 'no-selection') {
               _stopSelectionMonitoring();
               _blockGesturesWhenSelected(false);
             }
-          });
+          }).catchError((_) {}),
+        );
+      }
     });
   }
 
