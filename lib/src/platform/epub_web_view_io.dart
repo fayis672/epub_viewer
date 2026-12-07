@@ -35,9 +35,11 @@ class IoEpubWebViewController implements EpubWebViewController {
   IoEpubWebViewController(this._controller);
 
   final InAppWebViewController _controller;
+  bool _disposed = false;
 
   @override
   Future<dynamic> callMethod(String name, [List<dynamic> args = const []]) {
+    if (_disposed) return Future<dynamic>.value(null);
     final encoded = args.map(_encodeArg).join(',');
     return _controller.evaluateJavascript(source: '$name($encoded)');
   }
@@ -47,6 +49,7 @@ class IoEpubWebViewController implements EpubWebViewController {
     String name, [
     List<dynamic> args = const [],
   ]) async {
+    if (_disposed) return null;
     // `callAsyncJavaScript` wraps the body in an async function and awaits its
     // result, resolving promises (which `evaluateJavascript` does not).
     // Arguments are passed as named parameters (JSON-serializable values only).
@@ -76,6 +79,7 @@ class IoEpubWebViewController implements EpubWebViewController {
 
   @override
   void dispose() {
+    _disposed = true;
     // The InAppWebViewController lifecycle is owned by the InAppWebView widget.
   }
 
@@ -113,6 +117,10 @@ class _IoEpubViewState extends State<_IoEpubView> {
   static InAppLocalhostServer? _localhostServer;
   bool _isServerReady = defaultTargetPlatform != TargetPlatform.macOS;
 
+  /// Timers for post-long-press selection polling.
+  Timer? _longPressDelayTimer;
+  Timer? _selectionPollTimer;
+
   late final InAppWebViewSettings _settings = InAppWebViewSettings(
     isInspectable: kDebugMode,
     javaScriptEnabled: true,
@@ -149,6 +157,31 @@ class _IoEpubViewState extends State<_IoEpubView> {
         _isServerReady = true;
       });
     }
+  }
+
+  void _stopSelectionPolling() {
+    _longPressDelayTimer?.cancel();
+    _longPressDelayTimer = null;
+    _selectionPollTimer?.cancel();
+    _selectionPollTimer = null;
+  }
+
+  void _evaluateSelectionCheck(
+    InAppWebViewController controller,
+    String source,
+  ) {
+    if (!mounted) return;
+    try {
+      // Best-effort check: ignore errors if the platform view tears down
+      // while a call is already in flight.
+      unawaited(controller.evaluateJavascript(source: source).catchError((_) {}));
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _stopSelectionPolling();
+    super.dispose();
   }
 
   @override
@@ -223,21 +256,26 @@ class _IoEpubViewState extends State<_IoEpubView> {
           // On iPad, long press creates a selection but events don't fire.
           // Trigger a JavaScript check for the selection after a short delay
           // and then poll periodically while handles may be dragged.
-          Future.delayed(const Duration(milliseconds: 300), () {
-            controller.evaluateJavascript(
-              source: 'checkSelectionAfterLongPress()',
+          _stopSelectionPolling();
+          _longPressDelayTimer = Timer(const Duration(milliseconds: 300), () {
+            if (!mounted) return;
+            _evaluateSelectionCheck(
+              controller,
+              'checkSelectionAfterLongPress()',
             );
 
             var checkCount = 0;
             const maxChecks = 67; // 67 * 150ms = ~10 seconds
-            Timer.periodic(const Duration(milliseconds: 150), (timer) {
+            _selectionPollTimer =
+                Timer.periodic(const Duration(milliseconds: 150), (timer) {
               checkCount++;
-              if (checkCount > maxChecks) {
-                timer.cancel();
+              if (!mounted || checkCount > maxChecks) {
+                _stopSelectionPolling();
                 return;
               }
-              controller.evaluateJavascript(
-                source: 'checkSelectionPeriodically()',
+              _evaluateSelectionCheck(
+                controller,
+                'checkSelectionPeriodically()',
               );
             });
           });
